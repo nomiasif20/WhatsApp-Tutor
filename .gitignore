@@ -1,0 +1,11 @@
+Material/*.pdf
+node_modules/
+frontend/frontendnpm/
+frontend/dist/
+__pycache__/
+*.pyc
+data/
+*.db
+.env
+.venv/
+venv/
