@@ -166,6 +166,16 @@ def chat_thread(request: Request):
         return chat.bundle(conn, student, chat_id=chat_id, before=before)
 
 
+@app.delete("/api/chats/{chat_id}")
+def chat_remove(chat_id: int, request: Request):
+    with db.connect() as conn:
+        student = desk_student(request, conn)
+        if not chat.delete_chat(conn, student["id"], chat_id):
+            raise HTTPException(404, "That chat is not on this desk.")
+        conn.commit()
+        return chat.bundle(conn, student)
+
+
 @app.post("/api/chats")
 def chat_create(request: Request):
     with db.connect() as conn:

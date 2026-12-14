@@ -163,6 +163,21 @@ def bound_chat(conn, student_id: str, chat_id: int | None = None, seed: str = ""
         _active_chat.reset(token)
 
 
+def delete_chat(conn, student_id: str, chat_id: int) -> bool:
+    row = conn.execute(
+        "SELECT id FROM chats WHERE id = ? AND student_id = ?",
+        (chat_id, student_id),
+    ).fetchone()
+    if not row:
+        return False
+    conn.execute(
+        "DELETE FROM chat_messages WHERE chat_id = ? AND student_id = ?",
+        (chat_id, student_id),
+    )
+    conn.execute("DELETE FROM chats WHERE id = ? AND student_id = ?", (chat_id, student_id))
+    return True
+
+
 def list_chats(conn, student_id: str) -> list[dict]:
     rows = conn.execute(
         """

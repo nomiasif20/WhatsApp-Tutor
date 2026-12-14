@@ -107,6 +107,7 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
   const [imageOpen, setImageOpen] = useState(false);
   const [marking, setMarking] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [earlier, setEarlier] = useState(0);
@@ -264,6 +265,22 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
     }
   }
 
+  async function removeChat(item) {
+    setError("");
+    try {
+      const data = await api(`/api/chats/${item.id}`, { method: "DELETE" });
+      setChats(data.chats || []);
+      setSuggestions(data.suggestions || []);
+      setPendingDelete(null);
+      if (item.id === activeId) {
+        setMessages(data.chat ? null : []);
+        setActiveId(data.chat?.id ?? null);
+      }
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   async function startChat() {
     if (busy) return;
     setBusy(true);
@@ -368,15 +385,20 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
             <section key={group.label}>
               <h2>{group.label}</h2>
               {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  className={item.id === activeId ? "chat-row on" : "chat-row"}
-                  type="button"
-                  onClick={() => setActiveId(item.id)}
-                >
-                  <strong>{item.title}</strong>
-                  <small>{chatWhen(item.updated_at)}</small>
-                </button>
+                <div key={item.id} className={item.id === activeId ? "chat-row on" : "chat-row"}>
+                  <button className="chat-open" type="button" onClick={() => { setPendingDelete(null); setActiveId(item.id); }}>
+                    <strong>{item.title}</strong>
+                    <small>{chatWhen(item.updated_at)}</small>
+                  </button>
+                  <button
+                    className="chat-delete"
+                    type="button"
+                    aria-label={pendingDelete === item.id ? `Confirm delete ${item.title}` : `Delete ${item.title}`}
+                    onClick={() => (pendingDelete === item.id ? removeChat(item) : setPendingDelete(item.id))}
+                  >
+                    {pendingDelete === item.id ? "Delete" : "×"}
+                  </button>
+                </div>
               ))}
             </section>
           ))}
