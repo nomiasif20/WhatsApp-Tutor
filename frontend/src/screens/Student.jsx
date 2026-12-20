@@ -104,17 +104,23 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
   const [phone, setPhone] = useState("");
   const [text, setText] = useState("");
   const [image, setImage] = useState(null);
+  const [attach, setAttach] = useState(null);
   const [imageOpen, setImageOpen] = useState(false);
   const [marking, setMarking] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [earlier, setEarlier] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const scroller = useRef(null);
   const openedEarlier = useRef(false);
   const generation = useRef(0);
+  const recorder = useRef(null);
+  const chunks = useRef([]);
+  const photoPick = useRef(null);
+  const docPick = useRef(null);
 
   useEffect(() => { setWho(studentName); }, [studentName]);
 
@@ -211,20 +217,35 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
   }
 
   function takeImage(file) {
-    if (!file || !String(file.type || "").startsWith("image/")) {
-      setError("Paste a picture of the question.");
+    takeFile(file, "image");
+  }
+
+  function takeFile(file, kind) {
+    if (!file) return;
+    const type = String(file.type || "");
+    const name = String(file.name || "").toLowerCase();
+    const photo = kind === "image" || type.startsWith("image/");
+    const pdf = kind === "document" || type === "application/pdf" || name.endsWith(".pdf");
+    if (!photo && !pdf) {
+      setError("Attach a photo or a PDF.");
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
+    if (photo && file.size > 8 * 1024 * 1024) {
       setError("That image is larger than 8 MB.");
+      return;
+    }
+    if (pdf && file.size > 20 * 1024 * 1024) {
+      setError("That document is larger than 20 MB.");
       return;
     }
     setError("");
     setImage((current) => {
       if (current?.url) URL.revokeObjectURL(current.url);
-      return { file, url: URL.createObjectURL(file) };
+      return photo ? { file, url: URL.createObjectURL(file) } : null;
     });
+    setAttach({ kind: photo ? "image" : "document", file, name: file.name || (photo ? "photo.jpg" : "question.pdf") });
     setImageOpen(true);
+    setToolsOpen(false);
   }
 
   function clearImage() {
@@ -232,6 +253,7 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
       if (current?.url) URL.revokeObjectURL(current.url);
       return null;
     });
+    setAttach(null);
   }
 
   function onPaste(event) {
@@ -293,6 +315,7 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
       setText("");
       setImageOpen(false);
       setMarking(false);
+      clearImage();
       if (data.chat?.id) setActiveId(data.chat.id);
     } catch (err) {
       setError(err.message);
@@ -317,25 +340,26 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
   async function send(event, override) {
     event?.preventDefault();
     const body = (override ?? text).trim();
-    if ((!body && !image) || busy) return;
+    const packed = attach || (image ? { kind: "image", file: image.file, name: image.file.name } : null);
+    if ((!body && !packed) || busy) return;
     setBusy(true);
     setError("");
     setText("");
     stickToLatest.current = true;
     try {
       let data;
-      if (marking && !image) {
+      if (marking && packed?.kind !== "image") {
         setError("Paste a photo of the working.");
         setText(body);
         setBusy(false);
         return;
       }
-      if (image && override === undefined) {
+      if (packed && override === undefined) {
         const form = new FormData();
         form.append("text", body);
         form.append("purpose", marking ? "mark" : "search");
         if (activeId) form.append("chat_id", String(activeId));
-        form.append("image", image.file, image.file.name || "question.png");
+        form.append("file", packed.file, packed.name || packed.file.name || "question");
         data = await api("/api/chat", { method: "POST", body: form });
         clearImage();
         setImageOpen(false);
@@ -361,24 +385,104 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
     }
   }
 
+  async function sendVoice(blob, transcript) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    stickToLatest.current = true;
+    try {
+      const form = new FormData();
+      form.append("text", transcript || "");
+      if (activeId) form.append("chat_id", String(activeId));
+      if (blob) form.append("file", blob, "voice.webm");
+      const data = await api("/api/chat", { method: "POST", body: form });
+      setMessages((current) => mergeMessages(current, data.messages));
+      setChats(data.chats || []);
+      setSuggestions(data.suggestions || []);
+      if (data.chat?.id && data.chat.id !== activeId) setActiveId(data.chat.id);
+      setEarlier(data.earlier || 0);
+      onPractised();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+      setRecording(false);
+    }
+  }
+
+  async function toggleVoice() {
+    if (busy) return;
+    if (recording) {
+      recorder.current?.stop?.();
+      recorder.current?.stopRecording?.();
+      return;
+    }
+    const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (Speech) {
+      const rec = new Speech();
+      rec.lang = "en-ZA";
+      rec.interimResults = false;
+      rec.onresult = (event) => {
+        const said = event.results?.[0]?.[0]?.transcript || "";
+        if (said.trim()) sendVoice(null, said.trim());
+        else setRecording(false);
+      };
+      rec.onerror = () => {
+        setRecording(false);
+        setError("The voice note could not be heard. Try again, or type the question.");
+      };
+      rec.onend = () => setRecording(false);
+      recorder.current = rec;
+      rec.start();
+      setRecording(true);
+      setError("");
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("This browser cannot record a voice note. Type the question instead.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const media = new MediaRecorder(stream);
+      chunks.current = [];
+      media.ondataavailable = (event) => { if (event.data.size) chunks.current.push(event.data); };
+      media.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(chunks.current, { type: media.mimeType || "audio/webm" });
+        sendVoice(blob, "");
+      };
+      recorder.current = media;
+      media.start();
+      setRecording(true);
+      setError("");
+    } catch {
+      setError("The microphone is not available. Type the question instead.");
+    }
+  }
+
   const visibleChats = chats.filter((item) => item.title.toLowerCase().includes(finder.trim().toLowerCase()));
   const groups = groupChats(visibleChats);
-  const fresh = messages && messages.length === 0;
+  const lastTitle = chats.find((item) => item.id === activeId)?.title || "Tutor";
+  const canSend = Boolean(text.trim() || attach || image);
 
   return (
-    <div className="ask-shell">
-      <aside className="chat-side">
-        <button className="new-chat" type="button" onClick={startChat} disabled={busy}>+ New chat</button>
+    <div className="ask-shell wa-shell">
+      <aside className="chat-side wa-side">
+        <div className="wa-side-head">
+          <strong>Chats</strong>
+          <button className="new-chat" type="button" onClick={startChat} disabled={busy}>New chat</button>
+        </div>
         <input
           className="chat-find"
           value={finder}
-          placeholder="Search chats..."
+          placeholder="Search"
           aria-label="Search chats"
           onChange={(event) => setFinder(event.target.value)}
         />
         <div className="chat-list">
           {!chats.length ? (
-            <p className="chat-empty">No conversations yet. Ask a question and it will be saved here.</p>
+            <p className="chat-empty">No conversations yet. The last chat opens here after you ask.</p>
           ) : null}
           {chats.length && !groups.length ? <p className="chat-empty">No chats match that search.</p> : null}
           {groups.map((group) => (
@@ -386,6 +490,7 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
               <h2>{group.label}</h2>
               {group.items.map((item) => (
                 <div key={item.id} className={item.id === activeId ? "chat-row on" : "chat-row"}>
+                  <span className="avatar" aria-hidden="true">👩‍🏫</span>
                   <button className="chat-open" type="button" onClick={() => { setPendingDelete(null); setActiveId(item.id); }}>
                     <strong>{item.title}</strong>
                     <small>{chatWhen(item.updated_at)}</small>
@@ -404,20 +509,14 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
           ))}
         </div>
       </aside>
-    <div className="chat-desk">
-      {fresh ? null : (
-        <div className="chat-head">
-          <span className="avatar" aria-hidden="true">👩‍🏫</span>
-          <div>
-            <h1>{chats.find((item) => item.id === activeId)?.title || "Ask"}</h1>
-            <p>
-              {phone
-                ? `This chat is saved here and on WhatsApp +${phone}.`
-                : "This chat stays in the list. Add a WhatsApp number under Account to use the same chat on a phone."}
-            </p>
-          </div>
+    <div className="chat-desk wa-desk">
+      <div className="chat-head wa-head">
+        <span className="avatar" aria-hidden="true">👩‍🏫</span>
+        <div>
+          <h1>Tutor</h1>
+          <p>{busy ? "typing…" : "online"} · {lastTitle}</p>
         </div>
-      )}
+      </div>
       {focus?.name ? (
         <div className="focus-bar">
           <span>Answering {focus.name} only.</span>
@@ -430,23 +529,18 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
           </button>
         </div>
       ) : null}
-      <div className={fresh ? "thread ask-home-wrap" : "thread"} ref={scroller} onScroll={rememberScroll}>
-        {earlier > 0 && !fresh ? (
+      <div className="thread wa-thread" ref={scroller} onScroll={rememberScroll}>
+        {earlier > 0 ? (
           <button className="quiet earlier" type="button" onClick={loadEarlier} disabled={loadingEarlier}>
             {loadingEarlier ? "Loading…" : "Earlier messages"}
           </button>
         ) : null}
-        {fresh ? (
-          <div className="ask-home">
-            <h2>{greeting(who)}</h2>
-            <p>What are we studying today?</p>
-            <div className="ask-cards">
-              {(suggestions.length ? suggestions : STARTERS).map((item) => (
-                <button key={item.id} className="ask-card" type="button" onClick={() => askSuggestion(item)} disabled={busy}>
-                  <StarterIcon id={item.id} />
-                  <strong>{item.label}</strong>
-                </button>
-              ))}
+        {messages && messages.length === 0 ? (
+          <div className="msg theirs">
+            <span className="avatar" aria-hidden="true">👩‍🏫</span>
+            <div className="bubble theirs">
+              <span>{greeting(who)}. I am your mathematics tutor. Send a question, a photo, a PDF, or a voice note.</span>
+              <small>now</small>
             </div>
           </div>
         ) : null}
@@ -458,18 +552,16 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
           const mine = message.direction === "in";
           return (
             <div key={message.id} className={mine ? "msg mine" : "msg theirs"}>
-              {mine ? null : <span className="avatar" aria-hidden="true">👩‍🏫</span>}
               <div className={mine ? "bubble mine" : "bubble theirs"}>
                 <span>{message.body}</span>
                 <small>{message.source === "whatsapp" ? "WhatsApp · " : ""}{chatTime(message.created_at)}</small>
               </div>
-              {mine ? <span className="avatar" aria-hidden="true">🧑‍🎓</span> : null}
             </div>
           );
         })}
-        {!messages ? <p className="meta">Loading the chat…</p> : null}
+        {!messages ? <p className="meta">Loading the last chat…</p> : null}
       </div>
-      {!fresh && suggestions.length ? (
+      {suggestions.length ? (
         <div className="suggest-row">
           {suggestions.map((item) => (
             <button key={item.id} type="button" className="suggest" onClick={() => askSuggestion(item)} disabled={busy}>
@@ -478,40 +570,31 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
           ))}
         </div>
       ) : null}
-      {imageOpen ? (
+      {imageOpen || attach ? (
         <div className="image-search" tabIndex={0} onPaste={onPaste}>
-          <p>{marking ? "Paste a photo of your steps. You can type the question with it." : "Click here and paste an image of the question. You can paste words with it."}</p>
-          {image ? <img src={image.url} alt="Pasted question" /> : <p className="meta">Waiting for a pasted image.</p>}
+          <p>{attach?.kind === "document" ? `Document ready: ${attach.name}` : marking ? "Photo of your steps is ready." : "Photo ready. You can type the question with it."}</p>
+          {image ? <img src={image.url} alt="Attached question" /> : null}
           <div className="row">
-            <label className="quiet file">
-              <span>Choose an image</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (file) takeImage(file);
-                  event.target.value = "";
-                }}
-              />
-            </label>
-            {image ? <button className="quiet" type="button" onClick={clearImage}>Remove image</button> : null}
+            {attach ? <button className="quiet" type="button" onClick={clearImage}>Remove</button> : null}
           </div>
         </div>
       ) : null}
       {toolsOpen ? (
-        <div className="ask-tools">
-          <button className={imageOpen && !marking ? "quiet on" : "quiet"} type="button" onClick={() => { if (marking) { setMarking(false); setImageOpen(true); return; } setImageOpen((open) => !open); }}>Search image</button>
-          <button className={marking ? "quiet on" : "quiet"} type="button" onClick={() => { if (marking && imageOpen) { setMarking(false); setImageOpen(false); return; } setMarking(true); setImageOpen(true); }}>Mark working</button>
+        <div className="ask-tools wa-attach">
+          <button className="quiet" type="button" onClick={() => photoPick.current?.click()}>Photo</button>
+          <button className="quiet" type="button" onClick={() => docPick.current?.click()}>Document</button>
+          <button className={marking ? "quiet on" : "quiet"} type="button" onClick={() => { setMarking(true); photoPick.current?.click(); }}>Mark working</button>
           <button className="quiet" type="button" disabled={busy} onClick={startDrill}>Three questions</button>
         </div>
       ) : null}
-      <form className="chat-compose ask-bar" onSubmit={send}>
-        <button className="plus" type="button" aria-label="More ways to ask" aria-expanded={toolsOpen} onClick={() => setToolsOpen((open) => !open)}>+</button>
+      <form className="chat-compose ask-bar wa-bar" onSubmit={send}>
+        <button className="plus" type="button" aria-label="Attach" aria-expanded={toolsOpen} onClick={() => setToolsOpen((open) => !open)}>+</button>
+        <input ref={photoPick} className="sr" type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(event) => { const file = event.target.files?.[0]; if (file) takeFile(file, "image"); event.target.value = ""; }} />
+        <input ref={docPick} className="sr" type="file" accept="application/pdf,.pdf" onChange={(event) => { const file = event.target.files?.[0]; if (file) takeFile(file, "document"); event.target.value = ""; }} />
         <textarea
           rows={1}
           value={text}
-          placeholder="Ask a mathematics question"
+          placeholder={recording ? "Listening…" : "Message"}
           onChange={(event) => setText(event.target.value)}
           onPaste={onPaste}
           onKeyDown={(event) => {
@@ -521,7 +604,13 @@ function WhatsApp({ onPractised, focusConcept = "", prefill = "", onPrefillUsed,
             }
           }}
         />
-        <button className="send-round" aria-label={busy ? "Sending" : "Send"} disabled={busy || (!text.trim() && !image)}>{busy ? "…" : "↑"}</button>
+        {canSend ? (
+          <button className="send-round" aria-label={busy ? "Sending" : "Send"} disabled={busy}>{busy ? "…" : "➤"}</button>
+        ) : (
+          <button className={recording ? "send-round mic on" : "send-round mic"} type="button" aria-label={recording ? "Stop voice note" : "Voice note"} onClick={toggleVoice} disabled={busy}>
+            {recording ? "■" : "🎤"}
+          </button>
+        )}
       </form>
       {error ? <p className="bad">{error}</p> : null}
     </div>
@@ -705,11 +794,42 @@ function Worked({ title, item, reveal = false }) {
   );
 }
 
-function PracticeItem({ item, onDone }) {
+function PracticeItem({ item, onDone, index = 1, total = 1 }) {
   const [value, setValue] = useState("");
+  const [lines, setLines] = useState(["", ""]);
+  const [stepFocus, setStepFocus] = useState(0);
+  const [hint, setHint] = useState(false);
+  const [shown, setShown] = useState(0);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  function writeStep(sentence) {
+    const next = lines.slice();
+    let target = stepFocus;
+    if (target < 0 || target >= next.length) target = 0;
+    if (String(next[target] || "").trim()) {
+      const empty = next.findIndex((line) => !String(line).trim());
+      if (empty >= 0) target = empty;
+      else {
+        next.push(sentence);
+        setLines(next);
+        setStepFocus(next.length - 1);
+        return;
+      }
+    }
+    next[target] = sentence;
+    setLines(next);
+    setStepFocus(target);
+  }
+
+  function putNumber(number) {
+    const next = lines.slice();
+    const target = Math.min(Math.max(stepFocus, 0), next.length - 1);
+    const current = String(next[target] || "").trim();
+    next[target] = current ? `${current} ${number}` : number;
+    setLines(next);
+  }
 
   async function check(event) {
     event.preventDefault();
@@ -718,6 +838,7 @@ function PracticeItem({ item, onDone }) {
     try {
       const data = await api(`/api/practice/${item.id}/answer`, { method: "POST", json: { answer: value } });
       setResult(data);
+      setShown(0);
       onDone?.();
     } catch (err) {
       setError(err.message);
@@ -727,21 +848,56 @@ function PracticeItem({ item, onDone }) {
   }
 
   return (
-    <form className="practice" onSubmit={check}>
-      <p className="prompt">{item.prompt}</p>
-      <div className="answer-row">
-        <input aria-label="Your answer" value={value} disabled={!!result} onChange={(event) => setValue(event.target.value)} />
-        {result ? null : <button className="primary" disabled={busy || !value.trim()}>Check</button>}
-      </div>
-      {error ? <p className="bad">{error}</p> : null}
-      {result ? (
-        <div className={result.correct ? "verdict good" : "verdict bad"}>
-          <strong>{result.correct ? "Correct." : "Not yet."}</strong>
-          <span> Answer: {result.answer}</span>
-          <ol>{result.steps.map((step) => <li key={step}>{step}</li>)}</ol>
+    <div className="paper-desk question-desk">
+      <form className="practice interactive-q" onSubmit={check}>
+        <p className="kicker">Question {index} of {total}</p>
+        <p className="prompt">{item.prompt}</p>
+        <button className="quiet" type="button" onClick={() => setHint((open) => !open)}>
+          {hint ? "Hide hint" : "Hint"}
+        </button>
+        {hint ? <p className="hint-box">Write one step on each line, then the final answer. Use the Casio fx-82ZA Plus for the calculation.</p> : null}
+        <p className="meta">Method · one step on each line</p>
+        <ol className="step-lines">
+          {lines.map((line, lineIndex) => (
+            <li key={`${item.id}-${lineIndex}`} className={stepFocus === lineIndex ? "on" : ""}>
+              <input
+                aria-label={`Step ${lineIndex + 1}`}
+                value={line}
+                disabled={!!result}
+                placeholder={`Step ${lineIndex + 1}`}
+                onFocus={() => setStepFocus(lineIndex)}
+                onChange={(event) => {
+                  const next = lines.slice();
+                  next[lineIndex] = event.target.value;
+                  setLines(next);
+                }}
+              />
+            </li>
+          ))}
+        </ol>
+        {result ? null : <button className="quiet" type="button" onClick={() => setLines([...lines, ""])}>Add a step</button>}
+        <div className="answer-row">
+          <input aria-label="Your answer" value={value} disabled={!!result} placeholder="Final answer" onChange={(event) => setValue(event.target.value)} />
+          {result ? null : <button className="primary" disabled={busy || !value.trim()}>Check</button>}
         </div>
-      ) : null}
-    </form>
+        {error ? <p className="bad">{error}</p> : null}
+        {result ? (
+          <div className={result.correct ? "verdict good" : "verdict bad"}>
+            <strong>{result.correct ? "Correct." : "Not yet."}</strong>
+            <span> Answer: {result.answer}</span>
+            {shown > 0 ? (
+              <ol>{result.steps.slice(0, shown).map((step) => <li key={step}>{step}</li>)}</ol>
+            ) : null}
+            {shown < (result.steps?.length || 0) ? (
+              <button className="quiet" type="button" onClick={() => setShown(shown + 1)}>
+                {shown === 0 ? "Show the first step" : "Next step"}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </form>
+      {result ? null : <Calculator key={item.id} stepNumber={Math.min(stepFocus, lines.length - 1) + 1} onWrite={writeStep} onNumber={putNumber} />}
+    </div>
   );
 }
 
@@ -760,12 +916,13 @@ function Sources({ sources }) {
   );
 }
 
-function TopicStudy({ data, onPractised, startStage = "explain" }) {
+function TopicStudy({ data, onPractised, startStage = "explain", startHeading = "" }) {
   const topic = data.topic;
   const steps = data.steps || [];
   const [stage, setStage] = useState(startStage);
   const [ready, setReady] = useState(Boolean(data.explained));
   const [questions, setQuestions] = useState([]);
+  const [quizIndex, setQuizIndex] = useState(0);
   const [quizError, setQuizError] = useState("");
   const [messages, setMessages] = useState(null);
   const [draft, setDraft] = useState("");
@@ -776,6 +933,7 @@ function TopicStudy({ data, onPractised, startStage = "explain" }) {
     setStage(startStage);
     setReady(Boolean(data.explained));
     setQuestions([]);
+    setQuizIndex(0);
     setQuizError("");
     setMessages(null);
     setDraft("");
@@ -794,7 +952,7 @@ function TopicStudy({ data, onPractised, startStage = "explain" }) {
     return () => { cancel = true; };
   }, [stage, topic.concept]);
 
-  async function openQuiz() {
+  async function openQuiz(nextStage = "quiz") {
     setQuizError("");
     setBusy(true);
     try {
@@ -804,7 +962,8 @@ function TopicStudy({ data, onPractised, startStage = "explain" }) {
       }
       const payload = await api("/api/lesson/quiz", { method: "POST", json: { concept: topic.concept } });
       setQuestions(payload.questions || []);
-      setStage("quiz");
+      setQuizIndex(0);
+      setStage(nextStage);
     } catch (err) {
       setQuizError(err.message);
     } finally {
@@ -840,14 +999,15 @@ function TopicStudy({ data, onPractised, startStage = "explain" }) {
       <div className="path-tabs" role="tablist" aria-label="Lesson">
         <button className={stage === "explain" ? "primary" : "quiet"} type="button" onClick={() => setStage("explain")}>1. Lesson</button>
         <button className={stage === "teacher" ? "primary" : "quiet"} type="button" onClick={() => setStage("teacher")}>2. AI teacher</button>
-        <button className={stage === "quiz" ? "primary" : "quiet"} type="button" disabled={busy} onClick={() => (questions.length ? setStage("quiz") : openQuiz())}>3. Quiz</button>
+        <button className={stage === "quiz" ? "primary" : "quiet"} type="button" disabled={busy} onClick={() => (questions.length ? setStage("quiz") : openQuiz("quiz"))}>3. Quiz</button>
+        <button className={stage === "question" ? "primary" : "quiet"} type="button" disabled={busy} onClick={() => (questions.length ? setStage("question") : openQuiz("question"))}>4. Question</button>
       </div>
       {stage === "explain" ? (
         <section>
           <p className="meta">Open each idea to see its example. The quiz button below opens the questions for this topic.</p>
-          <TopicGuide key={topic.id} topic={topic} steps={steps} guides={data.guides} mistakes={data.mistakes} example={data.example} />
+          <TopicGuide key={`${topic.id}-${startHeading}`} topic={topic} steps={steps} guides={data.guides} mistakes={data.mistakes} example={data.example} startHeading={startHeading} />
           {quizError ? <p className="bad">{quizError}</p> : null}
-          <button className="primary" type="button" disabled={busy} onClick={openQuiz}>
+          <button className="primary" type="button" disabled={busy} onClick={() => openQuiz("quiz")}>
             {busy ? "Opening the quiz…" : "I've read this. Open the quiz"}
           </button>
         </section>
@@ -868,12 +1028,20 @@ function TopicStudy({ data, onPractised, startStage = "explain" }) {
           {chatError ? <p className="bad">{chatError}</p> : null}
         </section>
       ) : null}
-      {stage === "quiz" ? (
+      {stage === "quiz" || stage === "question" ? (
         <section>
-          <h3>Quiz</h3>
-          <p className="meta">These questions stay on {topic.name}. Two correct is enough to move on.</p>
-          {!questions.length ? <p>Read each idea and the full question, then open the quiz.</p> : null}
-          {questions.map((item) => <PracticeItem key={item.id} item={item} onDone={onPractised} />)}
+          <h3>{stage === "question" ? "Question" : "Quiz"}</h3>
+          <p className="meta">These questions stay on {topic.name}. Write the steps, use the Casio fx-82ZA Plus, then check. Two correct is enough to move on.</p>
+          {!questions.length ? <p>Read each idea, then open the quiz or a question.</p> : null}
+          {questions[quizIndex] ? (
+            <>
+              <PracticeItem key={questions[quizIndex].id} item={questions[quizIndex]} index={quizIndex + 1} total={questions.length} onDone={onPractised} />
+              <div className="paper-nav">
+                <button className="quiet" type="button" disabled={quizIndex === 0} onClick={() => setQuizIndex(quizIndex - 1)}>Previous</button>
+                <button className="primary" type="button" disabled={quizIndex >= questions.length - 1} onClick={() => setQuizIndex(quizIndex + 1)}>Next question</button>
+              </div>
+            </>
+          ) : null}
         </section>
       ) : null}
     </article>
@@ -885,6 +1053,8 @@ function Syllabus({ progress, onPractised, startConcept = "" }) {
   const [current, setCurrent] = useState(4);
   const [lesson, setLesson] = useState(null);
   const [pane, setPane] = useState("explain");
+  const [heading, setHeading] = useState("");
+  const [openTerm, setOpenTerm] = useState(4);
   const [busy, setBusy] = useState(false);
   const pending = useRef(startConcept);
 
@@ -898,6 +1068,7 @@ function Syllabus({ progress, onPractised, startConcept = "" }) {
       if (cancel) return;
       setTerms(data.terms);
       setCurrent(data.current_term);
+      setOpenTerm(data.current_term);
     });
     return () => { cancel = true; };
   }, []);
@@ -909,14 +1080,18 @@ function Syllabus({ progress, onPractised, startConcept = "" }) {
     if (!topic) return;
     pending.current = "";
     setPane("explain");
+    setHeading("");
+    setOpenTerm(topic.term);
     setBusy(true);
     api(`/api/lesson?concept=${topic.concept}`)
       .then((data) => setLesson(data))
       .finally(() => setBusy(false));
   }, [terms, startConcept]);
 
-  async function openTopic(topic, stage = "explain") {
+  async function openTopic(topic, stage = "explain", nextHeading = "") {
     setPane(stage);
+    setHeading(nextHeading);
+    setOpenTerm(topic.term);
     if (lesson?.topic?.concept === topic.concept) return;
     setBusy(true);
     try {
@@ -929,50 +1104,71 @@ function Syllabus({ progress, onPractised, startConcept = "" }) {
 
   const mastery = new Map((progress?.terms || []).flatMap((term) => term.topics.map((topic) => [topic.id, topic])));
   const grade = progress?.student?.grade;
-  const rows = terms.flatMap((item) => item.topics);
 
   return (
     <div className="syllabus">
       <div className="syllabus-head">
         <p className="kicker">{grade ? `Grade ${grade}` : "Your grade"}</p>
-        <h1>Topics</h1>
-        <p className="lede">Every topic is in one list. Open a name for the lesson. The chat icon asks the AI teacher about that topic only.</p>
+        <h1>Learn</h1>
+        <p className="lede">Each term holds its topics. Under a topic are the headings. Open a heading for the lesson, then the quiz.</p>
       </div>
       <div className="topic-desk">
-        <div className="coverage">
-          {!rows.length ? <p>Loading the topics…</p> : null}
-          {rows.map((topic) => {
-            const stats = mastery.get(topic.id);
-            const open = lesson?.topic?.id === topic.id;
-            const mark = stats?.ready ? "Ready" : stats?.attempted ? percent(stats.accuracy) : "";
-            return (
-              <div className={open ? "cov on" : "cov"} key={topic.id}>
-                <button className="cov-name" type="button" onClick={() => openTopic(topic, "explain")}>
-                  Term {topic.term}{topic.term === current ? " · now" : ""} · {topic.name}
-                </button>
-                <span className="cov-mark">{mark}</span>
-                <button
-                  className={open && pane === "teacher" ? "topic-chat on" : "topic-chat"}
-                  type="button"
-                  aria-label={`Ask the AI teacher about ${topic.name}`}
-                  title={`${topic.name} teacher`}
-                  onClick={() => openTopic(topic, "teacher")}
-                >
-                  <ChatIcon />
-                </button>
-              </div>
-            );
-          })}
+        <div className="coverage term-tree">
+          {!terms.length ? <p>Loading the topics…</p> : null}
+          {terms.map((term) => (
+            <section className="term-block" key={term.term}>
+              <button className={openTerm === term.term ? "term-head on" : "term-head"} type="button" onClick={() => setOpenTerm(term.term)}>
+                Term {term.term}{term.term === current ? " · now" : ""}
+              </button>
+              {openTerm === term.term ? term.topics.map((topic) => {
+                const stats = mastery.get(topic.id);
+                const open = lesson?.topic?.id === topic.id;
+                const mark = stats?.ready ? "Ready" : stats?.attempted ? percent(stats.accuracy) : "";
+                return (
+                  <article className={open ? "topic-block on" : "topic-block"} key={topic.id}>
+                    <div className="cov">
+                      <button className="cov-name" type="button" onClick={() => openTopic(topic, "explain")}>
+                        {topic.name}
+                      </button>
+                      <span className="cov-mark">{mark}</span>
+                      <button
+                        className={open && pane === "teacher" ? "topic-chat on" : "topic-chat"}
+                        type="button"
+                        aria-label={`Ask the AI teacher about ${topic.name}`}
+                        title={`${topic.name} teacher`}
+                        onClick={() => openTopic(topic, "teacher")}
+                      >
+                        <ChatIcon />
+                      </button>
+                    </div>
+                    <ul className="subheads">
+                      {(topic.headings || []).map((item) => (
+                        <li key={item}>
+                          <button
+                            className={open && heading === item ? "on" : ""}
+                            type="button"
+                            onClick={() => openTopic(topic, "explain", item)}
+                          >
+                            {item}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </article>
+                );
+              }) : null}
+            </section>
+          ))}
         </div>
         {lesson ? (
           <div className="lesson-pane">
             {busy ? <p className="lede">Opening the topic…</p> : null}
-            <TopicStudy key={lesson.topic.id} data={lesson} startStage={pane} onPractised={onPractised} />
+            <TopicStudy key={`${lesson.topic.id}-${heading}`} data={lesson} startStage={pane} startHeading={heading} onPractised={onPractised} />
           </div>
         ) : (
           <aside className="topic-panel topic-wait">
             <h2>Topic</h2>
-            <p>Select a topic. The heading, the ideas, and an example for each idea open here. The chat icon asks the AI teacher about that topic.</p>
+            <p>Open a term, then a topic, then a heading. The lesson, the quiz, and the question working open here.</p>
           </aside>
         )}
       </div>

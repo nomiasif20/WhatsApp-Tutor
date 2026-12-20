@@ -8,12 +8,20 @@ import Account from "./screens/Account";
 
 const WORKSPACES = [
   {
+    id: "learn",
+    label: "Learn",
+    roles: ["student"],
+    blurb: "Terms, topics, and the lesson for each heading.",
+    sections: [
+      { id: "learn", label: "Learn" },
+    ],
+  },
+  {
     id: "desk",
     label: "Practice",
     roles: ["teacher", "student"],
     blurb: "One chat for the question, the steps, and one more try.",
     sections: [
-      { id: "learn", label: "Learn", roles: ["student"] },
       { id: "chat", label: "Ask", roles: ["student"] },
       { id: "chat", label: "Student chat", roles: ["teacher"] },
       { id: "exams", label: "Paper", roles: ["student"] },
@@ -74,6 +82,13 @@ export default function Dashboard({ person, onLeave, onPerson }) {
     const visible = (groups[0]?.sections || []).filter((item) => !item.roles || item.roles.includes(person.role));
     return visible[0]?.id || "ask";
   });
+  const [columnOpen, setColumnOpen] = useState(() => {
+    try {
+      return localStorage.getItem("column-open") !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [launch, setLaunch] = useState(null);
   const [studentId, setStudentId] = useState(person.role === "student" ? person.id : "");
   const [parentId, setParentId] = useState(person.role === "parent" ? person.id : "");
@@ -123,6 +138,14 @@ export default function Dashboard({ person, onLeave, onPerson }) {
     setLaunch(target);
   }
 
+  function toggleColumn() {
+    setColumnOpen((open) => {
+      const next = !open;
+      try { localStorage.setItem("column-open", next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  }
+
   const student = students.find((item) => item.id === studentId);
   const parent = parents.find((item) => item.id === parentId);
   const needsStudent = workspace === "desk" && person.role !== "student";
@@ -131,12 +154,17 @@ export default function Dashboard({ person, onLeave, onPerson }) {
   const portal = PORTALS[person.role];
 
   return (
-    <div className={portal ? `app ${portal.app}` : "app"}>
+    <div className={`${portal ? `app ${portal.app}` : "app"}${columnOpen ? "" : " column-shut"}`}>
       <aside className="side">
-        <div className="brand">
-          <span className="role">{ROLE[person.role] || person.role}</span>
-          <strong>{person.name}</strong>
-          <span className="meta">{portal ? portal.meta : "Mathematics desk"}</span>
+        <div className="side-head">
+          <div className="brand">
+            <span className="role">{ROLE[person.role] || person.role}</span>
+            <strong>{person.name}</strong>
+            <span className="meta">{portal ? portal.meta : "Mathematics desk"}</span>
+          </div>
+          <button className="column-toggle" type="button" onClick={toggleColumn} aria-expanded={columnOpen} aria-label="Hide the menu" title="Hide the menu">
+            <MenuIcon shut />
+          </button>
         </div>
         <nav className="nav" aria-label="Dashboard">
           <button type="button" className={workspace === "home" ? "on" : ""} onClick={() => setWorkspace("home")}>
@@ -144,23 +172,40 @@ export default function Dashboard({ person, onLeave, onPerson }) {
           </button>
           {groups.map((group) => (
             <div className="nav-group" key={group.id}>
-              <span className="nav-label">{group.label}</span>
-              {group.sections.filter((item) => !item.roles || item.roles.includes(person.role)).map((item) => (
+              {group.sections.length === 1 && group.sections[0].label === group.label ? (
                 <button
-                  key={`${group.id}-${item.id}`}
                   type="button"
-                  className={workspace === group.id && section === item.id ? "on" : ""}
-                  onClick={() => openWorkspace(group.id, item.id)}
+                  className={workspace === group.id ? "on" : ""}
+                  onClick={() => openWorkspace(group.id, group.sections[0].id)}
                 >
-                  {item.label}
+                  {group.label}
                 </button>
-              ))}
+              ) : (
+                <>
+                  <span className="nav-label">{group.label}</span>
+                  {group.sections.filter((item) => !item.roles || item.roles.includes(person.role)).map((item) => (
+                    <button
+                      key={`${group.id}-${item.id}`}
+                      type="button"
+                      className={workspace === group.id && section === item.id ? "on" : ""}
+                      onClick={() => openWorkspace(group.id, item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
           ))}
         </nav>
         <button className="text leave" type="button" onClick={onLeave}>Sign out</button>
       </aside>
       <div className="workspace">
+        {!columnOpen ? (
+          <button className="column-reopen" type="button" onClick={toggleColumn} aria-label="Show the menu" title="Show the menu">
+            <MenuIcon />
+          </button>
+        ) : null}
         <main>
           {workspace === "home" ? (
             portal
@@ -190,10 +235,10 @@ export default function Dashboard({ person, onLeave, onPerson }) {
               ) : null}
               {needsStudent && student ? <p className="meta viewing">Viewing {student.name}{student.grade ? ` · Grade ${student.grade}` : ""}</p> : null}
               {needsParent && parent ? <p className="meta viewing">Viewing {parent.name}'s family</p> : null}
-              {workspace === "desk" && (!needsStudent || studentId) ? (
+              {(workspace === "desk" || workspace === "learn") && (!needsStudent || studentId) ? (
                 <Student
                   key={studentId || person.id}
-                  section={section}
+                  section={workspace === "learn" ? "learn" : section}
                   launch={launch}
                   name={needsStudent && student ? student.name : person.name}
                   onLaunched={() => setLaunch(null)}
@@ -250,7 +295,7 @@ const PORTALS = {
     ready: "You are up to date for this week.",
     loading: "Loading your desk…",
     jobs: [
-      { title: "Learn a topic", line: "Read how the topic works, ask the AI teacher, then take the quiz for that topic.", workspace: "desk", section: "learn", tone: "mint" },
+      { title: "Learn a topic", line: "Read how the topic works, ask the AI teacher, then take the quiz for that topic.", workspace: "learn", section: "learn", tone: "mint" },
       { title: "Ask a question", line: "One chat for the answer, the steps, and one practice question. Phone messages appear in the same thread.", workspace: "desk", section: "chat", tone: "coral" },
       { title: "Write the paper", line: "One question at a time, with space for the working. The marked script opens after you submit.", workspace: "desk", section: "exams", tone: "sand" },
       { title: "See this week", line: "Questions asked, accuracy, and the topic to practise next.", workspace: "desk", section: "progress", tone: "sky" },
@@ -329,50 +374,18 @@ function RoleHome({ person, portal, onOpen }) {
     return (
       <div className="stack student-home">
         <header className="day-hello">
-          <h1>{dayGreeting(first)}</h1>
-          <p>{longDate()}</p>
+          <p className="kicker">{person.grade ? `Grade ${person.grade}` : "Your grade"}</p>
+          <h1>Overview</h1>
+          <p>Choose a subject.</p>
         </header>
-        <WeekStrip />
         {error ? <p className="bad">{error}</p> : null}
-        <div className="stats">
-          {(home?.stats || placeholders()).map((item) => (
-            item.section ? (
-              <button key={item.label} className="stat" type="button" onClick={() => openTarget(item)}>
-                <b>{item.value}</b>
-                <span>{item.label}</span>
-              </button>
-            ) : (
-              <div className="stat" key={item.label}>
-                <b>{item.value}</b>
-                <span>{item.label}</span>
-              </div>
-            )
-          ))}
-        </div>
-        {next ? (
-          <button className="card continue-card" type="button" onClick={() => openTarget(next)}>
-            <span className="kicker">Continue</span>
-            <strong>{next.label}</strong>
-            <span>{next.detail}</span>
-            {next.total ? <ProgressMeter done={next.done} total={next.total} /> : null}
+        <div className="subject-grid">
+          <button className="subject-card" type="button" onClick={() => onOpen("learn", "learn")}>
+            <span className="kicker">CAPS · IEB</span>
+            <strong>Mathematics</strong>
+            <span>Terms 1 to 4. Open a term, then a topic, then a heading.</span>
           </button>
-        ) : null}
-        <section className="panel">
-          <h2>{portal.attention}</h2>
-          {moves.length ? (
-            <div className="moves">
-              {moves.map((item) => (
-                <button key={item.title} className="move" type="button" onClick={() => openTarget(item)}>
-                  <strong>{item.title}</strong>
-                  <span>{item.detail}</span>
-                  {item.total ? <ProgressMeter done={item.done} total={item.total} /> : null}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p>{home ? portal.ready : portal.loading}</p>
-          )}
-        </section>
+        </div>
       </div>
     );
   }
@@ -574,4 +587,16 @@ function placeholders() {
     { value: "…", label: "This week" },
     { value: "…", label: "Status" },
   ];
+}
+
+function MenuIcon({ shut = false }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      {shut ? (
+        <path fill="currentColor" d="M4 7h16v2H4V7Zm0 4h10v2H4v-2Zm0 4h16v2H4v-2Zm13.3-5.3 1.4 1.4L16.8 12l1.9 1.9-1.4 1.4L14 12l3.3-3.3Z" />
+      ) : (
+        <path fill="currentColor" d="M4 7h16v2H4V7Zm0 4h16v2H4v-2Zm0 4h16v2H4v-2Z" />
+      )}
+    </svg>
+  );
 }

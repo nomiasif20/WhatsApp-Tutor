@@ -271,7 +271,9 @@ def syllabus(grade: int) -> list[dict]:
     for term in (1, 2, 3, 4):
         topics = []
         for concept in PLACEMENT[grade][term]:
-            topics.append(describe(grade, concept))
+            item = describe(grade, concept)
+            item["headings"] = [guide["title"] for guide in GUIDES[concept]]
+            topics.append(item)
         terms.append({"term": term, "topics": topics})
     return terms
 

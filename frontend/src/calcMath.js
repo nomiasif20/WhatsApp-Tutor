@@ -1,6 +1,6 @@
 /** A school calculator. Degrees for sin, cos, and tan. */
 
-const PREC = { "+": 1, "-": 1, "*": 2, "/": 2, "%of": 2, hcf: 2, lcm: 2, frac: 2, "^": 3 };
+const PREC = { "+": 1, "-": 1, "*": 2, "/": 2, "%of": 2, hcf: 2, lcm: 2, frac: 2, npr: 2, ncr: 2, "^": 3 };
 const RIGHT = { "^": true };
 
 function whole(value) {
@@ -56,11 +56,19 @@ export function pretty(tokens) {
     else if (token.k === "lp") text += "(";
     else if (token.k === "rp") text += ")";
     else if (token.k === "fn" && token.v === "sqrt") text += "√";
+    else if (token.k === "fn" && token.v === "cbrt") text += "∛";
     else if (token.k === "fn" && token.v === "neg") text += "−";
+    else if (token.k === "fn" && token.v === "asin") text += "sin⁻¹ ";
+    else if (token.k === "fn" && token.v === "acos") text += "cos⁻¹ ";
+    else if (token.k === "fn" && token.v === "atan") text += "tan⁻¹ ";
+    else if (token.k === "fn" && token.v === "exp10") text += "10^";
+    else if (token.k === "fn" && token.v === "expE") text += "e^";
     else if (token.k === "fn") text += `${token.v} `;
     else if (token.k === "post" && token.v === "square") text += "²";
+    else if (token.k === "post" && token.v === "cube") text += "³";
     else if (token.k === "post" && token.v === "inv") text += "⁻¹";
     else if (token.k === "post" && token.v === "pct") text += "%";
+    else if (token.k === "post" && token.v === "fact") text += "!";
     else if (token.k === "op" && token.v === "*") text += " × ";
     else if (token.k === "op" && token.v === "/") text += " ÷ ";
     else if (token.k === "op" && token.v === "+") text += " + ";
@@ -70,8 +78,17 @@ export function pretty(tokens) {
     else if (token.k === "op" && token.v === "frac") text += "/";
     else if (token.k === "op" && token.v === "hcf") text = `HCF of ${text.trim()} and `;
     else if (token.k === "op" && token.v === "lcm") text = `LCM of ${text.trim()} and `;
+    else if (token.k === "op" && token.v === "npr") text += " P ";
+    else if (token.k === "op" && token.v === "ncr") text += " C ";
   }
   return text.trim();
+}
+
+function factorial(value) {
+  if (!whole(value) || value < 0 || value > 69) throw new Error("Use a whole number from 0 to 69.");
+  let total = 1;
+  for (let n = 2; n <= Math.round(value); n += 1) total *= n;
+  return total;
 }
 
 function applyUnary(name, value) {
@@ -80,6 +97,7 @@ function applyUnary(name, value) {
     if (value < 0) throw new Error("The square root needs a number that is not negative.");
     return Math.sqrt(value);
   }
+  if (name === "cbrt") return Math.cbrt(value);
   if (name === "sin") return Math.sin((value * Math.PI) / 180);
   if (name === "cos") return Math.cos((value * Math.PI) / 180);
   if (name === "tan") {
@@ -87,12 +105,37 @@ function applyUnary(name, value) {
     if (Math.abs(wrapped - 90) < 1e-6) throw new Error("tan 90° is not defined.");
     return Math.tan((value * Math.PI) / 180);
   }
+  if (name === "asin") {
+    if (value < -1 || value > 1) throw new Error("sin⁻¹ needs a number from −1 to 1.");
+    return (Math.asin(value) * 180) / Math.PI;
+  }
+  if (name === "acos") {
+    if (value < -1 || value > 1) throw new Error("cos⁻¹ needs a number from −1 to 1.");
+    return (Math.acos(value) * 180) / Math.PI;
+  }
+  if (name === "atan") return (Math.atan(value) * 180) / Math.PI;
+  if (name === "sinh") return Math.sinh(value);
+  if (name === "cosh") return Math.cosh(value);
+  if (name === "tanh") return Math.tanh(value);
+  if (name === "log") {
+    if (value <= 0) throw new Error("log needs a number greater than 0.");
+    return Math.log10(value);
+  }
+  if (name === "ln") {
+    if (value <= 0) throw new Error("ln needs a number greater than 0.");
+    return Math.log(value);
+  }
+  if (name === "exp10") return 10 ** value;
+  if (name === "expE") return Math.E ** value;
+  if (name === "abs") return Math.abs(value);
   if (name === "square") return value * value;
+  if (name === "cube") return value * value * value;
   if (name === "inv") {
     if (value === 0) throw new Error("Cannot divide by zero.");
     return 1 / value;
   }
   if (name === "pct") return value / 100;
+  if (name === "fact") return factorial(value);
   throw new Error("That value is not allowed.");
 }
 
@@ -120,6 +163,15 @@ function applyOp(op, left, right) {
   if (op === "frac") {
     if (Math.round(right) === 0) throw new Error("Cannot divide by zero.");
     return left / right;
+  }
+  if (op === "npr" || op === "ncr") {
+    if (!whole(left) || !whole(right) || left < 0 || right < 0 || right > left) {
+      throw new Error("Use whole numbers with r not larger than n.");
+    }
+    const n = Math.round(left);
+    const r = Math.round(right);
+    const perm = factorial(n) / factorial(n - r);
+    return op === "npr" ? perm : perm / factorial(r);
   }
   throw new Error("That value is not allowed.");
 }
@@ -266,6 +318,24 @@ export function pushPi(tokens) {
   const last = next[next.length - 1];
   if (last && (last.k === "n" || last.k === "pi" || last.k === "post" || last.k === "rp")) next.push({ k: "op", v: "*" });
   next.push({ k: "pi" });
+  return next;
+}
+
+export function pushConst(tokens, name) {
+  const next = tokens.map((token) => ({ ...token }));
+  const last = next[next.length - 1];
+  if (last && (last.k === "n" || last.k === "pi" || last.k === "post" || last.k === "rp")) next.push({ k: "op", v: "*" });
+  if (name === "e") next.push({ k: "n", v: String(Math.E) });
+  else if (name === "ans") next.push({ k: "n", v: "0" });
+  else next.push({ k: "pi" });
+  return next;
+}
+
+export function pushAns(tokens, value) {
+  const next = tokens.map((token) => ({ ...token }));
+  const last = next[next.length - 1];
+  if (last && (last.k === "n" || last.k === "pi" || last.k === "post" || last.k === "rp")) next.push({ k: "op", v: "*" });
+  next.push({ k: "n", v: show(value) });
   return next;
 }
 

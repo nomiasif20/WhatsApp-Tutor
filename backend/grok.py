@@ -66,6 +66,32 @@ def read_image(conn, data: bytes, mime: str) -> str:
     return cleaned[:2000]
 
 
+def read_audio(conn, data: bytes, mime: str) -> str:
+    """Copy the spoken mathematics question out of a voice note. Empty when it cannot be read."""
+    key, _endpoint, model, provider = _provider(conn)
+    if not key or provider != "gemini" or not data:
+        return ""
+    import base64
+    instruction = (
+        "Copy the spoken words as plain text. "
+        "Keep every number, sign, and mathematics word. Do not solve the question. "
+        "Do not add an explanation. If there is no speech, reply with only: none"
+    )
+    messages = [
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": "Copy the speech in this voice note.", "audio": {"mime": mime or "audio/webm", "data": base64.b64encode(data).decode()}},
+    ]
+    try:
+        text = _gemini(key, model, messages)
+    except Exception as error:
+        print(f"Voice read failed: {error}")
+        return ""
+    cleaned = text.strip()
+    if not cleaned or cleaned.lower() in {"none", "none."}:
+        return ""
+    return cleaned[:2000]
+
+
 def read_working(conn, data: bytes, mime: str) -> str:
     """Copy the question, the steps, and the final answer written in a picture."""
     key, _endpoint, model, provider = _provider(conn)
@@ -214,9 +240,9 @@ def _gemini_once(key: str, model: str, messages: list[dict]) -> str:
     for item in messages[1:]:
         role = "model" if item["role"] == "assistant" else "user"
         parts = [{"text": item["content"]}]
-        image = item.get("image")
-        if image:
-            parts.append({"inlineData": {"mimeType": image["mime"], "data": image["data"]}})
+        media = item.get("image") or item.get("audio")
+        if media:
+            parts.append({"inlineData": {"mimeType": media["mime"], "data": media["data"]}})
         contents.append({"role": role, "parts": parts})
     data = _post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",

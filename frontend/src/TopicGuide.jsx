@@ -7,22 +7,24 @@ function fromSteps(steps) {
   });
 }
 
-export default function TopicGuide({ topic, steps = [], guides = [], mistakes = [], example, onReady }) {
+export default function TopicGuide({ topic, steps = [], guides = [], mistakes = [], example, onReady, startHeading = "" }) {
   const points = guides.length ? guides : fromSteps(steps);
+  const startIndex = Math.max(0, points.findIndex((item) => item.title === startHeading));
   const [part, setPart] = useState("ideas");
-  const [point, setPoint] = useState(0);
-  const [seen, setSeen] = useState(() => new Set(points.length ? [0] : []));
+  const [point, setPoint] = useState(startIndex);
+  const [seen, setSeen] = useState(() => new Set(points.length ? [startIndex] : []));
   const [work, setWork] = useState(0);
   const [answer, setAnswer] = useState(false);
   const working = example?.steps || [];
 
   useEffect(() => {
+    const next = Math.max(0, points.findIndex((item) => item.title === startHeading));
     setPart("ideas");
-    setPoint(0);
-    setSeen(new Set(points.length ? [0] : []));
+    setPoint(next);
+    setSeen(new Set(points.length ? [next] : []));
     setWork(0);
     setAnswer(false);
-  }, [topic?.id]);
+  }, [topic?.id, startHeading]);
 
   useEffect(() => {
     if (points.length && seen.size >= points.length && answer) onReady?.();

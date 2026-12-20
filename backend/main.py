@@ -187,21 +187,28 @@ def chat_create(request: Request):
 
 @app.post("/api/chat")
 async def chat_send(request: Request):
-    text, image, mime, purpose, requested = await _read_chat(request)
+    incoming = await _read_chat(request)
+    text = incoming["text"]
+    data = incoming["data"]
+    mime = incoming["mime"]
+    kind = incoming["kind"]
+    purpose = incoming["purpose"]
+    requested = incoming["chat_id"]
+    filename = incoming["filename"]
     if len(text) > 2000:
         raise HTTPException(400, "That message is too long.")
-    if purpose == "mark" and not image:
+    if purpose == "mark" and kind != "image":
         raise HTTPException(400, "Paste a photo of the working.")
-    if not text and not image:
-        raise HTTPException(400, "Write a message, or paste an image of the question.")
+    if not text and not data:
+        raise HTTPException(400, "Write a message, or attach a photo, a document, or a voice note.")
     with db.connect() as conn:
         student = desk_student(request, conn)
-        seed = text or "Image question"
+        seed = text or filename or "Question"
         chosen = chat.open_chat(conn, student["id"], requested, seed=seed, create=requested is None)
         if purpose == "mark":
-            chat.mark_working(conn, student, text, image, mime, chat_id=chosen)
-        elif image:
-            seen = grok.read_image(conn, image, mime)
+            chat.mark_working(conn, student, text, data, mime, chat_id=chosen)
+        elif kind == "image":
+            seen = grok.read_image(conn, data, mime)
             question = f"{text}\n{seen}".strip() if text and seen else (seen or text)
             if not question:
                 question = "Answer the mathematics question in the picture."
@@ -211,9 +218,35 @@ async def chat_send(request: Request):
                 student,
                 question,
                 "desk",
-                display=f"Image question:\n{shown}",
-                image=image,
+                display=f"Photo:\n{shown}",
+                image=data,
                 mime=mime,
+                chat_id=chosen,
+            )
+        elif kind == "document":
+            extracted = _pdf_text(data)
+            question = f"{text}\n{extracted}".strip() if text and extracted else (extracted or text)
+            if not question:
+                raise HTTPException(400, "That document had no readable question. Type the question as well.")
+            shown = extracted or text or filename or "Document"
+            chat.turn(
+                conn,
+                student,
+                question[:2000],
+                "desk",
+                display=f"Document · {filename or 'PDF'}:\n{shown[:1800]}",
+                chat_id=chosen,
+            )
+        elif kind == "audio":
+            spoken = text or grok.read_audio(conn, data, mime)
+            if not spoken:
+                raise HTTPException(400, "The voice note could not be read. Type the question, or try again.")
+            chat.turn(
+                conn,
+                student,
+                spoken[:2000],
+                "desk",
+                display=f"Voice note:\n{spoken[:1800]}",
                 chat_id=chosen,
             )
         else:
@@ -1293,33 +1326,60 @@ def _optional_int(value) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-async def _read_chat(request: Request) -> tuple[str, bytes, str, str, int | None]:
+async def _read_chat(request: Request) -> dict:
     content_type = request.headers.get("content-type", "")
+    empty = {"text": "", "data": b"", "mime": "", "kind": "", "purpose": "", "chat_id": None, "filename": ""}
     if "multipart/form-data" not in content_type:
         payload = await request.json()
-        return (
-            str(payload.get("text") or "").strip(),
-            b"",
-            "",
-            str(payload.get("purpose") or ""),
-            _optional_int(payload.get("chat_id")),
-        )
+        return {
+            **empty,
+            "text": str(payload.get("text") or "").strip(),
+            "purpose": str(payload.get("purpose") or ""),
+            "chat_id": _optional_int(payload.get("chat_id")),
+        }
     form = await request.form()
     text = str(form.get("text") or "").strip()
     purpose = str(form.get("purpose") or "")
     requested = _optional_int(form.get("chat_id"))
-    upload = form.get("image")
+    upload = form.get("file") or form.get("image") or form.get("audio") or form.get("document")
     if upload is None or not getattr(upload, "filename", None):
-        return text, b"", "", purpose, requested
-    mime = (getattr(upload, "content_type", "") or "image/png").split(";")[0].strip().lower()
-    if mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
-        raise HTTPException(400, "Paste a PNG, JPEG, or WebP image of the question.")
+        return {**empty, "text": text, "purpose": purpose, "chat_id": requested}
+    filename = str(upload.filename or "file")
+    mime = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
+    suffix = Path(filename).suffix.lower()
     data = await upload.read()
     if not data:
-        raise HTTPException(400, "That image was empty.")
-    if len(data) > 8 * 1024 * 1024:
-        raise HTTPException(400, "That image is larger than 8 MB.")
-    return text, data, mime, purpose, requested
+        raise HTTPException(400, "That file was empty.")
+    if suffix == ".pdf" or mime == "application/pdf":
+        if len(data) > 20 * 1024 * 1024:
+            raise HTTPException(400, "That document is larger than 20 MB.")
+        return {"text": text, "data": data, "mime": "application/pdf", "kind": "document", "purpose": purpose, "chat_id": requested, "filename": filename}
+    if mime.startswith("audio/") or suffix in {".webm", ".ogg", ".mp3", ".wav", ".m4a", ".mp4"}:
+        if len(data) > 8 * 1024 * 1024:
+            raise HTTPException(400, "That voice note is larger than 8 MB.")
+        audio_mime = mime if mime.startswith("audio/") else "audio/webm"
+        return {"text": text, "data": data, "mime": audio_mime, "kind": "audio", "purpose": purpose, "chat_id": requested, "filename": filename}
+    if mime in {"image/png", "image/jpeg", "image/webp", "image/gif"} or suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        if len(data) > 8 * 1024 * 1024:
+            raise HTTPException(400, "That image is larger than 8 MB.")
+        image_mime = mime if mime.startswith("image/") else "image/jpeg"
+        return {"text": text, "data": data, "mime": image_mime, "kind": "image", "purpose": purpose, "chat_id": requested, "filename": filename}
+    raise HTTPException(400, "Attach a photo, a PDF, or a voice note.")
+
+
+def _pdf_text(data: bytes) -> str:
+    path = db.UPLOADS / f"{uuid4().hex}.pdf"
+    path.write_bytes(data)
+    try:
+        reader = PdfReader(str(path))
+        parts = []
+        for page in reader.pages[:6]:
+            parts.append(page.extract_text() or "")
+        return re.sub(r"\s+", " ", " ".join(parts)).strip()[:2000]
+    except Exception:
+        return ""
+    finally:
+        path.unlink(missing_ok=True)
 
 
 async def _read_ask(request: Request):
@@ -1426,7 +1486,7 @@ def _student_home(conn, student: dict) -> dict:
         moves.append({
             "title": "This week",
             "detail": "No questions yet. Open a topic and try the quiz.",
-            "workspace": "desk",
+            "workspace": "learn",
             "section": "learn",
         })
     for item in report["focus"]:
@@ -1434,7 +1494,7 @@ def _student_home(conn, student: dict) -> dict:
             moves.append({
                 "title": item["name"],
                 "detail": f"{item['reason']} Open the lesson and try the quiz.",
-                "workspace": "desk",
+                "workspace": "learn",
                 "section": "learn",
                 "concept": item["concept"],
                 "done": item["correct"],
@@ -1451,7 +1511,7 @@ def _student_home(conn, student: dict) -> dict:
             {
                 "value": focus["name"] if focus else "None yet",
                 "label": "Focus",
-                "workspace": "desk",
+                "workspace": "learn",
                 "section": "learn",
                 **({"concept": focus["concept"]} if focus else {}),
             },
