@@ -5,17 +5,17 @@ const DOORS = [
   {
     id: "student",
     title: "Students",
-    line: "Learn the term, ask the tutor, and write the paper.",
+    line: "Learn, ask the tutor, and write the paper.",
   },
   {
     id: "teacher",
     title: "Teacher",
-    line: "See who is stuck, open a chat, and read the paper.",
+    line: "See who needs help and read the paper.",
   },
   {
     id: "parent",
     title: "Parents",
-    line: "Read the weekly note and the examination scores.",
+    line: "Read the weekly note and term scores.",
   },
   {
     id: "admin",
@@ -73,6 +73,7 @@ function TryQuestion() {
   const [index, setIndex] = useState(0);
   const [answer, setAnswer] = useState("");
   const [result, setResult] = useState(null);
+  const inputRef = useRef(null);
   const sample = SAMPLES[index];
 
   function check(event) {
@@ -84,18 +85,23 @@ function TryQuestion() {
     setIndex((current) => (current + 1) % SAMPLES.length);
     setAnswer("");
     setResult(null);
+    inputRef.current?.focus();
   }
 
   return (
     <form className="try-card" onSubmit={check}>
-      <p className="kicker">Try a question</p>
+      <div className="try-head">
+        <p className="kicker">Try a question</p>
+        <span>{index + 1} of {SAMPLES.length}</span>
+      </div>
       <p className="try-prompt">{sample.prompt}</p>
       <div className="try-row">
         <label className="sr" htmlFor="try-answer">Your answer</label>
         <input
           id="try-answer"
+          ref={inputRef}
           value={answer}
-          placeholder="Your answer"
+          placeholder="Type your answer"
           onChange={(event) => {
             setAnswer(event.target.value);
             setResult(null);
@@ -106,9 +112,9 @@ function TryQuestion() {
       <p className={result ? `verdict ${result}` : "try-wait"} aria-live="polite">
         {result === "good" ? `Correct. ${sample.method}` : null}
         {result === "bad" ? `Not this time. The answer is ${sample.accept[0]}. ${sample.method}` : null}
-        {!result ? "No sign-in needed. The check uses the same short method as the desk." : null}
+        {!result ? "No sign-in needed." : null}
       </p>
-      <button className="quiet" type="button" onClick={another}>Another question</button>
+      <button className="quiet" type="button" onClick={another}>Next question</button>
     </form>
   );
 }
@@ -130,6 +136,11 @@ export default function Gate({ onEnter }) {
   function moveDoor(event, index) {
     const columns = doorColumns();
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns }[event.key];
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      choose(DOORS[index]);
+      return;
+    }
     if (!step) return;
     const next = index + step;
     if (next < 0 || next >= DOORS.length) return;
@@ -173,34 +184,37 @@ export default function Gate({ onEnter }) {
   if (!door) {
     return (
       <div className="lobby">
-        <header className="lobby-head">
-          <h1>Mathematics desk</h1>
-          <p className="lede">A quiet place for students, teachers, parents, and the school office. Sign in on the page that matches your account.</p>
+        <header className="lobby-bar">
+          <strong>WhatsApp Tutor</strong>
         </header>
-        <div className="doors">
-          {DOORS.map((item, index) => (
-            <button
-              key={item.id}
-              id={`door-${item.id}`}
-              ref={(node) => { doorRefs.current[index] = node; }}
-              className={`door door-${item.id}${active === item.id ? " on" : ""}`}
-              type="button"
-              aria-pressed={active === item.id}
-              onMouseEnter={() => setActive(item.id)}
-              onFocus={() => setActive(item.id)}
-              onKeyDown={(event) => moveDoor(event, index)}
-              onClick={() => choose(item)}
-            >
-              <span className="door-top">
-                <DoorMark id={item.id} />
-                <strong>{item.title}</strong>
-              </span>
-              <span className="door-line">{item.line}</span>
-              <em>Sign in</em>
-            </button>
-          ))}
+        <div className="lobby-main">
+          <header className="lobby-head">
+            <h1>WhatsApp Tutor for Mathematics</h1>
+            <p className="lede">Choose your role to sign in.</p>
+          </header>
+          <div className="doors">
+            {DOORS.map((item, index) => (
+              <button
+                key={item.id}
+                id={`door-${item.id}`}
+                ref={(node) => { doorRefs.current[index] = node; }}
+                className={`door door-${item.id}${active === item.id ? " on" : ""}`}
+                type="button"
+                onMouseEnter={() => setActive(item.id)}
+                onFocus={() => setActive(item.id)}
+                onKeyDown={(event) => moveDoor(event, index)}
+                onClick={() => choose(item)}
+              >
+                <span className="door-top">
+                  <DoorMark id={item.id} />
+                  <strong>{item.title}</strong>
+                </span>
+                <span className="door-line">{item.line}</span>
+              </button>
+            ))}
+          </div>
+          <TryQuestion />
         </div>
-        <TryQuestion />
       </div>
     );
   }
@@ -208,12 +222,12 @@ export default function Gate({ onEnter }) {
   return (
     <div className={`signin door-${door.id}`}>
       <div className="signin-stack">
-        <button className="back-main" type="button" onClick={() => choose(null)}>Back to main page</button>
+        <button className="back-main" type="button" onClick={() => choose(null)}>Back</button>
       <form onSubmit={submit}>
         <DoorMark id={door.id} />
         <p className="kicker">{door.title}</p>
         <h1>Sign in</h1>
-        <p className="lede">Use the username and password an administrator gave you.</p>
+        <p className="lede">Enter the username and password for this account.</p>
         <label className="field">
           <span>Username</span>
           <input
