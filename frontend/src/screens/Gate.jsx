@@ -24,12 +24,6 @@ const DOORS = [
   },
 ];
 
-const POINTS = [
-  { title: "Learn", text: "Terms, topics, and the lesson for each heading." },
-  { title: "Ask", text: "A tutor chat with photo, document, and voice." },
-  { title: "Paper", text: "Term questions with steps and a Casio calculator." },
-];
-
 const SAMPLES = [
   {
     prompt: "Calculate 15% of 240.",
@@ -180,18 +174,9 @@ export default function Gate({ onEnter }) {
     return (
       <div className="lobby">
         <header className="lobby-head">
-          <p className="kicker">Grade 7–9 · CAPS and IEB</p>
           <h1>Mathematics desk</h1>
           <p className="lede">A quiet place for students, teachers, parents, and the school office. Sign in on the page that matches your account.</p>
         </header>
-        <ul className="lobby-points">
-          {POINTS.map((item) => (
-            <li key={item.title}>
-              <strong>{item.title}</strong>
-              <span>{item.text}</span>
-            </li>
-          ))}
-        </ul>
         <div className="doors">
           {DOORS.map((item, index) => (
             <button

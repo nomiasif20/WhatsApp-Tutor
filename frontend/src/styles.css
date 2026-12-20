@@ -80,23 +80,6 @@ p { margin: 0.35rem 0; }
 .lobby-head { width: min(980px, 100%); }
 .lobby-head h1 { font-size: 2.45rem; color: #1f3338; }
 .lobby-head .lede { color: #3d5258; margin-bottom: 0; max-width: 40rem; }
-.lobby-points {
-  width: min(980px, 100%);
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.lobby-points li {
-  background: white;
-  border: 1px solid #c9d7d2;
-  border-radius: 14px;
-  padding: 14px 16px;
-}
-.lobby-points strong { display: block; color: #2c454b; margin-bottom: 4px; }
-.lobby-points span { color: #3d5258; font-size: 0.94rem; }
 .doors {
   width: min(980px, 100%);
   display: grid;
@@ -211,7 +194,7 @@ p { margin: 0.35rem 0; }
 .signin .lede { color: #4d6168; }
 .signin .primary { width: 100%; margin-top: 6px; }
 @media (max-width: 720px) {
-  .doors, .lobby-points { grid-template-columns: 1fr; }
+  .doors { grid-template-columns: 1fr; }
   .lobby-head h1 { font-size: 2rem; }
   .try-row { flex-wrap: wrap; }
 }
